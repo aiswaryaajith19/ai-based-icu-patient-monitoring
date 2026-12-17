@@ -244,37 +244,88 @@ for name, scores in oof_scores.items():
     print("True negatives:", int(tn))
 
 # --------------------------------------------------
-# 7. EXPLORE RANDOM FOREST THRESHOLDS
+# SAVE OUT-OF-FOLD PREDICTIONS FOR CALIBRATION
 # --------------------------------------------------
 
-rf_scores = oof_scores["Random Forest"]
+oof_df = pd.DataFrame({
+    "actual_label": y.to_numpy(),
+    "random_forest_score": oof_scores["Random Forest"],
+    "logistic_regression_score": oof_scores["Logistic Regression"],
+})
+
+oof_path = DATA_FOLDER / "oof_predictions.csv"
+oof_df.to_csv(oof_path, index=False)
+
+print("\nOut-of-fold predictions saved to:", oof_path)
+
+# --------------------------------------------------
+# 7. EXPLORE CLASSIFICATION THRESHOLDS
+# --------------------------------------------------
+
+thresholds = np.arange(0.10, 0.91, 0.05)
+
+threshold_results = []
 
 print("\n" + "=" * 65)
-print("RANDOM FOREST: EXPLORATORY THRESHOLD COMPARISON")
+print("EXPLORATORY THRESHOLD ANALYSIS")
 print("=" * 65)
 
-for threshold in [0.3, 0.4, 0.5]:
-    predictions = (rf_scores >= threshold).astype(int)
+for name, scores in oof_scores.items():
 
-    tn, fp, fn, tp = confusion_matrix(
-        y, predictions, labels=[0, 1]
-    ).ravel()
+    print(f"\n--- {name} ---")
 
-    print(
-        f"\nThreshold: {threshold:.1f} | "
-        f"Precision: "
-        f"{precision_score(y, predictions, zero_division=0):.3f} | "
-        f"Recall: "
-        f"{recall_score(y, predictions, zero_division=0):.3f} | "
-        f"F1: {f1_score(y, predictions, zero_division=0):.3f}"
-    )
-    print(
-        f"True positives: {tp} | Missed positives: {fn} | "
-        f"False alarms: {fp} | True negatives: {tn}"
-    )
+    for threshold in thresholds:
+
+        predictions = (scores >= threshold).astype(int)
+
+        tn, fp, fn, tp = confusion_matrix(
+            y, predictions, labels=[0, 1]
+        ).ravel()
+
+        precision = precision_score(
+            y, predictions, zero_division=0
+        )
+
+        recall = recall_score(
+            y, predictions, zero_division=0
+        )
+
+        f1 = f1_score(
+            y, predictions, zero_division=0
+        )
+
+        specificity = tn / (tn + fp) if (tn + fp) > 0 else 0
+
+        threshold_results.append({
+            "Model": name,
+            "Threshold": round(threshold, 2),
+            "Precision": precision,
+            "Recall": recall,
+            "F1": f1,
+            "Specificity": specificity,
+            "TP": tp,
+            "FN": fn,
+            "FP": fp,
+            "TN": tn,
+        })
+
+        print(
+            f"Threshold={threshold:.2f} | "
+            f"Precision={precision:.3f} | "
+            f"Recall={recall:.3f} | "
+            f"F1={f1:.3f} | "
+            f"Specificity={specificity:.3f}"
+        )
+
+threshold_df = pd.DataFrame(threshold_results)
+
+output_path = DATA_FOLDER / "threshold_analysis.csv"
+threshold_df.to_csv(output_path, index=False)
+
+print("\nThreshold results saved to:", output_path)
 
 print("\nCross-validation experiment complete.")
 print(
-    "These results are exploratory. The prediction labels "
-    "and thresholds are not clinically validated."
+    "Threshold results are exploratory. "
+    "They are not independently validated or clinically approved."
 )

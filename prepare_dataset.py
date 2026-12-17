@@ -57,18 +57,15 @@ vitals["observationoffset"] = pd.to_numeric(
 for col in vital_columns:
     vitals[col] = pd.to_numeric(vitals[col], errors="coerce")
 
-# Keep records from the first 12 hours only.
 vitals = vitals[
     vitals["observationoffset"].between(0, 720, inclusive="both")
 ].copy()
 
-# Treat zero and negative values as missing for this
-# initial experiment, not as valid physiological readings.
 for col in vital_columns:
     vitals.loc[vitals[col] <= 0, col] = np.nan
 
 # --------------------------------------------------
-# 4. Define the exploratory abnormality rules
+# 4. Define exploratory abnormality rules
 # --------------------------------------------------
 
 def abnormal_reading(column, values):
@@ -86,6 +83,7 @@ def abnormal_reading(column, values):
 
 def has_sustained_abnormality(group, column):
     """Three or more abnormal readings within 30 minutes."""
+
     values = group[column]
     abnormal = abnormal_reading(column, values)
 
@@ -107,7 +105,7 @@ def has_sustained_abnormality(group, column):
 
 
 # --------------------------------------------------
-# 5. Separate the early and future windows
+# 5. Separate early and future windows
 # --------------------------------------------------
 
 early = vitals[
@@ -119,6 +117,7 @@ future = vitals[
 ].copy()
 
 print("\nChecking early-window readings...")
+
 early_events = {}
 
 for stay_id, group in early.groupby("patientunitstayid"):
@@ -128,16 +127,26 @@ for stay_id, group in early.groupby("patientunitstayid"):
     )
 
 print("Checking future-window readings...")
+
 future_events = {}
 
+future_events_by_vital = {
+    col: {} for col in vital_columns
+}
+
 for stay_id, group in future.groupby("patientunitstayid"):
+
+    for col in vital_columns:
+        event = has_sustained_abnormality(group, col)
+        future_events_by_vital[col][stay_id] = event
+
     future_events[stay_id] = any(
-        has_sustained_abnormality(group, col)
+        future_events_by_vital[col][stay_id]
         for col in vital_columns
     )
 
 # --------------------------------------------------
-# 6. Create features using ONLY the first six hours
+# 6. Create features using ONLY first six hours
 # --------------------------------------------------
 
 print("\nCreating early-window features...")
@@ -164,8 +173,6 @@ features = pd.DataFrame(feature_rows)
 # 7. Assign labels using hours 6–12
 # --------------------------------------------------
 
-# Exclude stays with sustained abnormalities in the
-# first six hours for this particular experiment.
 features["early_abnormal"] = (
     features["patientunitstayid"]
     .map(early_events)
@@ -178,7 +185,16 @@ features["future_abnormal"] = (
     .fillna(False)
 )
 
-# Count valid readings in the future window.
+# Separate future event labels for each vital
+for col in vital_columns:
+    features[f"future_{col}_event"] = (
+        features["patientunitstayid"]
+        .map(future_events_by_vital[col])
+        .fillna(False)
+        .astype(bool)
+    )
+
+# Count valid readings in the future window
 future_counts = (
     future.groupby("patientunitstayid")[vital_columns]
     .count()
@@ -204,9 +220,8 @@ features[future_count_columns] = (
     features[future_count_columns].fillna(0)
 )
 
-# A negative label requires at least six valid readings
-# of EACH vital during hours 6–12. This is a provisional
-# data-coverage filter, not a clinical standard.
+# A negative combined label requires adequate coverage
+# for all three vital signs.
 adequate_future_coverage = (
     features[future_count_columns] >= 6
 ).all(axis=1)
@@ -232,11 +247,9 @@ eligible = eligible.merge(
 )
 
 # --------------------------------------------------
-# 9. Save the prepared dataset
+# 9. Save prepared dataset
 # --------------------------------------------------
 
-# Keep future-window counts for auditing, but these
-# MUST NOT be used as model input features.
 eligible.to_csv(OUTPUT_FILE, index=False)
 
 # --------------------------------------------------
@@ -244,39 +257,58 @@ eligible.to_csv(OUTPUT_FILE, index=False)
 # --------------------------------------------------
 
 print("\n========== DATASET REPORT ==========")
+
 print("Stays with early features:", len(features))
-print("Excluded: early sustained abnormality:",
-      int(features["early_abnormal"].sum()))
-print("Excluded: insufficient future coverage and no event:",
-      int((
-          (~features["early_abnormal"])
-          & (~features["future_abnormal"])
-          & (~adequate_future_coverage)
-      ).sum()))
+
+print(
+    "Excluded: early sustained abnormality:",
+    int(features["early_abnormal"].sum())
+)
+
+print(
+    "Excluded: insufficient future coverage and no event:",
+    int((
+        (~features["early_abnormal"])
+        & (~features["future_abnormal"])
+        & (~adequate_future_coverage)
+    ).sum())
+)
+
 print("Eligible stays:", len(eligible))
-print("Positive labels (future abnormality):",
-      int((eligible["label"] == 1).sum()))
-print("Negative labels (no detected event with coverage):",
-      int((eligible["label"] == 0).sum()))
-print("Positive proportion:",
-      round(eligible["label"].mean() * 100, 2)
-      if len(eligible) else "N/A", "%")
+
+print(
+    "Positive labels:",
+    int((eligible["label"] == 1).sum())
+)
+
+print(
+    "Negative labels:",
+    int((eligible["label"] == 0).sum())
+)
+
+print(
+    "Positive proportion:",
+    round(eligible["label"].mean() * 100, 2)
+    if len(eligible) else "N/A",
+    "%"
+)
 
 print("\nSaved to:", OUTPUT_FILE)
-print("\nImportant: this is an exploratory label, not a")
-print("clinically validated diagnosis or deterioration label.")
 
+print(
+    "\nImportant: this is an exploratory label, "
+    "not a clinically validated diagnosis or deterioration label."
+)
 
 # --------------------------------------------------
-# 11. Check dataset quality before model training
+# 11. Check dataset quality
 # --------------------------------------------------
 
 print("\n========== QUALITY CHECK ==========")
 
-print("\nDataset shape (rows, columns):")
+print("\nDataset shape:")
 print(eligible.shape)
 
-print("\nMissing values in model feature columns:")
 feature_columns = [
     "heartrate_mean", "heartrate_min", "heartrate_max",
     "heartrate_std", "heartrate_count",
@@ -287,6 +319,7 @@ feature_columns = [
     "respiration_count",
 ]
 
+print("\nMissing values in model feature columns:")
 print(eligible[feature_columns].isna().sum())
 
 print("\nUnique ICU stays:")
@@ -295,5 +328,22 @@ print(eligible["patientunitstayid"].nunique())
 print("\nUnique patients:")
 print(eligible["uniquepid"].nunique())
 
-print("\nLabel counts:")
+print("\nCombined label counts:")
 print(eligible["label"].value_counts().sort_index())
+
+# --------------------------------------------------
+# 12. Individual vital event report
+# --------------------------------------------------
+
+print("\n========== INDIVIDUAL VITAL EVENTS ==========")
+
+event_columns = [
+    "future_heartrate_event",
+    "future_sao2_event",
+    "future_respiration_event",
+]
+
+for col in event_columns:
+    print(f"{col}: {int(eligible[col].sum())}")
+
+print("\nIndividual event labels saved successfully.")
